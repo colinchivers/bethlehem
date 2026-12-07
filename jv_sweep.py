@@ -22,10 +22,12 @@ Visibility criteria (both must hold):
      the horizon
 
 Algorithm — three phases:
-  Phase 1  Daily geocentric scan — finds candidate windows
-  Phase 2  1-minute topocentric scan within each candidate window
-  Phase 3  Bisection for precise entry/exit of the interval,
-           visibility check, then print
+  Phase 1  Daily geometric geocentric scan — finds candidate windows
+  Phase 2  Refine the apparent geocentric minimum in each window and
+           discard it unless it could fall below threshold once
+           topocentric parallax (< 0.6′) is accounted for
+  Phase 3  Topocentric scan (10-min, then 1-min around the minimum),
+           5-second refinement of entry/exit, visibility check, print
 
 Results are printed immediately as each qualifying event is found.
 """
@@ -34,6 +36,7 @@ import argparse
 import numpy as np
 from skyfield.api import load, wgs84, N, E
 from skyfield.framelib import ecliptic_frame
+from skyfield.functions import angle_between
 
 # ── City database ─────────────────────────────────────────────────────────────
 # (lat °N, lon °E, display name)
@@ -118,6 +121,7 @@ jup = eph["jupiter barycenter"]
 ven = eph["venus barycenter"]
 
 obs_site = wgs84.latlon(obs_lat * N, obs_lon * E)
+obs = earth + obs_site
 
 # ── Formatting helpers ────────────────────────────────────────────────────────
 MONTHS = [
@@ -155,27 +159,37 @@ def lst_str(t) -> str:
 
 
 # ── Vectorised position helpers ───────────────────────────────────────────────
-def geo_sep(jd_arr: np.ndarray) -> np.ndarray:
-    """Geocentric Jupiter–Venus angular separation (°). Used for coarse scan."""
+def geo_sep_geometric(jd_arr: np.ndarray) -> np.ndarray:
+    """Geometric geocentric Jupiter–Venus separation (°). No light-time,
+    aberration or deflection — errors are ~1′, fine for the degree-level
+    coarse scan and much cheaper than observe().apparent()."""
     t = ts.tt_jd(jd_arr)
-    aJ = earth.at(t).observe(jup).apparent()
-    aV = earth.at(t).observe(ven).apparent()
+    e = earth.at(t).position.au
+    pJ = jup.at(t).position.au - e
+    pV = ven.at(t).position.au - e
+    return np.degrees(angle_between(pJ, pV))
+
+
+def geo_sep(jd_arr: np.ndarray) -> np.ndarray:
+    """Apparent geocentric Jupiter–Venus angular separation (°)."""
+    e = earth.at(ts.tt_jd(jd_arr))
+    aJ = e.observe(jup).apparent()
+    aV = e.observe(ven).apparent()
     return aJ.separation_from(aV).degrees
 
 
 def site_sep(jd_arr: np.ndarray) -> np.ndarray:
     """Topocentric Jupiter–Venus angular separation (°) from obs_site."""
-    t = ts.tt_jd(jd_arr)
-    obs = earth + obs_site
-    aJ = obs.at(t).observe(jup).apparent()
-    aV = obs.at(t).observe(ven).apparent()
+    o = obs.at(ts.tt_jd(jd_arr))
+    aJ = o.observe(jup).apparent()
+    aV = o.observe(ven).apparent()
     return aJ.separation_from(aV).degrees
 
 
 def site_sun_alt(jd_arr: np.ndarray) -> np.ndarray:
     """Altitude of Sun from obs_site (°)."""
     t = ts.tt_jd(jd_arr)
-    aS = (earth + obs_site).at(t).observe(sun).apparent()
+    aS = obs.at(t).observe(sun).apparent()
     alt, _, _ = aS.altaz()
     return alt.degrees
 
@@ -183,34 +197,37 @@ def site_sun_alt(jd_arr: np.ndarray) -> np.ndarray:
 def site_jup_alt(jd_arr: np.ndarray) -> np.ndarray:
     """Altitude of Jupiter from obs_site (°)."""
     t = ts.tt_jd(jd_arr)
-    aJ = (earth + obs_site).at(t).observe(jup).apparent()
+    aJ = obs.at(t).observe(jup).apparent()
     alt, _, _ = aJ.altaz()
     return alt.degrees
 
 
-# ── Bisection for threshold crossing ─────────────────────────────────────────
+def grid(jd_lo: float, jd_hi: float, step_min: float) -> np.ndarray:
+    """Evenly spaced JDs from jd_lo to jd_hi inclusive, step ≤ step_min."""
+    n = int(np.ceil((jd_hi - jd_lo) * 1440.0 / step_min)) + 1
+    return np.linspace(jd_lo, jd_hi, max(n, 2))
+
+
+# ── Threshold-crossing refinement ────────────────────────────────────────────
 ARCMIN = 1.0 / 60.0  # unit conversion: 1 arcminute in degrees
 
 
-def bisect_sep(
+def refine_crossing(
     jd_lo: float, jd_hi: float, entering: bool, threshold: float = ARCMIN
 ) -> float:
-    """Bisect to ~6-second precision the moment site_sep crosses threshold.
+    """Locate to ~5-second precision the moment site_sep crosses threshold,
+    using one vectorised evaluation on a 5-second grid.
     entering=True  → sep going from above to below threshold.
     entering=False → sep going from below to above threshold.
     Returns JD (TT) of crossing.
     """
-    lo, hi = jd_lo, jd_hi
-    for _ in range(50):
-        mid = (lo + hi) / 2.0
-        s = site_sep(np.array([mid]))[0]
-        if (s > threshold) == entering:
-            lo = mid
-        else:
-            hi = mid
-        if (hi - lo) * 86400 < 6:  # 6-second precision
-            break
-    return (lo + hi) / 2.0
+    jd = grid(jd_lo, jd_hi, 5.0 / 60.0)
+    below = site_sep(jd) < threshold
+    if entering:
+        i = int(np.argmax(below))  # first sample below
+        return (jd[max(i - 1, 0)] + jd[i]) / 2.0
+    i = len(below) - 1 - int(np.argmax(below[::-1]))  # last sample below
+    return (jd[i] + jd[min(i + 1, len(jd) - 1)]) / 2.0
 
 
 # ── Scan parameters ───────────────────────────────────────────────────────────
@@ -222,6 +239,14 @@ THRESH_FINE = THRESH_COARSE * ARCMIN  # deg — configurable fine threshold
 THRESH_LABEL = f"{args.threshold:g}′"  # display string, e.g. "1′" or "0.5′"
 AV_JUP = 11.0  # deg — Jupiter arcus visionis
 NIGHT_ALT = -6.0  # deg — Sun must reach this to count as night
+
+# Topocentric and geocentric separations differ by at most the sum of the
+# horizontal parallaxes: Venus ≤ 33″ (at 0.264 AU), Jupiter ≤ 2.3″.
+# 0.6′ covers that; +0.15′ covers sampling error in the geocentric minimum.
+GEO_MARGIN = 0.75 * ARCMIN
+GEO_REFINE_HALF = 1.5  # days — hourly geocentric scan around daily minimum
+SITE_HALF = 1.0  # days — topocentric scan around geocentric minimum
+SITE_STEP = 10.0  # min — coarse topocentric step (rel. motion ≲ 0.06′/min)
 
 total_days = int(JD_END - JD_START)
 print(f"Scan range : {era(-3000)} to {era(3000)}  (~{total_days:,} days)")
@@ -235,14 +260,14 @@ print(
 # ── Phase 1: Daily geocentric scan ───────────────────────────────────────────
 print("Phase 1: Daily geocentric scan…", flush=True)
 
-CHUNK = 50_000
+CHUNK = 200_000
 jd_all = np.arange(JD_START, JD_END, 1.0)
 n = len(jd_all)
 all_seps = np.empty(n)
 
 for ci in range(0, n, CHUNK):
     end = min(ci + CHUNK, n)
-    all_seps[ci:end] = geo_sep(jd_all[ci:end])
+    all_seps[ci:end] = geo_sep_geometric(jd_all[ci:end])
     yr = ts.tt_jd(jd_all[end - 1]).tt_calendar()[0]
     print(f"  … {end:>7,}/{n:,} days  ({era(yr)})", flush=True)
 
@@ -254,47 +279,81 @@ ends = np.where(diff == -1)[0]
 
 # 2-day buffer so the fine scan doesn't clip the true minimum
 windows = [
-    (jd_all[max(0, s - 2)], jd_all[min(n - 1, e + 1)]) for s, e in zip(starts, ends)
+    (jd_all[max(0, s - 2)], jd_all[min(n - 1, e + 1)], s + int(np.argmin(all_seps[s:e])))
+    for s, e in zip(starts, ends)
 ]
 print(
     f"\nFound {len(windows)} candidate windows (geocentric sep < {THRESH_COARSE}°).\n",
     flush=True,
 )
 
-# ── Phases 2 + 3: Refine each window, print qualifying events ────────────────
+# ── Phase 2: Geocentric minimum + parallax-margin prune ──────────────────────
+print("Phase 2: Refining geocentric minima…", flush=True)
+
+survivors = []
+for jd_lo, jd_hi, k in windows:
+    # Hourly scan around the daily minimum, then 2-minute scan around that
+    jd_h = grid(
+        max(jd_all[k] - GEO_REFINE_HALF, JD_START),
+        min(jd_all[k] + GEO_REFINE_HALF, JD_END),
+        60.0,
+    )
+    jd_h0 = jd_h[int(np.argmin(geo_sep(jd_h)))]
+    jd_m = grid(max(jd_h0 - 1 / 24, JD_START), min(jd_h0 + 1 / 24, JD_END), 2.0)
+    s_m = geo_sep(jd_m)
+    mi = int(np.argmin(s_m))
+    if s_m[mi] < THRESH_FINE + GEO_MARGIN:
+        survivors.append((jd_lo, jd_hi, jd_m[mi]))
+
+print(
+    f"{len(survivors)} windows could reach < {THRESH_LABEL} topocentrically.\n",
+    flush=True,
+)
+
+# ── Phase 3: Topocentric refinement, print qualifying events ─────────────────
 DIVIDER = "═" * 72
-print("Phases 2/3: 1-minute refinement + visibility check…")
+print("Phase 3: Topocentric refinement + visibility check…")
 print("(Events appear below as they are found)\n", flush=True)
 print(DIVIDER)
 
 found = 0
 
-for jd_lo, jd_hi in windows:
-    span = jd_hi - jd_lo
-
-    # ── 1-minute topocentric scan ──────────────────────────────────────────
-    n_pts = max(int(span * 1440), 200)
-    jd_f = np.linspace(jd_lo, jd_hi, n_pts)
+for jd_lo, jd_hi, jd_g in survivors:
+    # ── Coarse topocentric scan around the geocentric minimum ──────────────
+    jd_f = grid(max(jd_g - SITE_HALF, jd_lo), min(jd_g + SITE_HALF, jd_hi), SITE_STEP)
     s_f = site_sep(jd_f)
+    below = s_f < THRESH_FINE
+    if below[0] or below[-1]:
+        # Slow relative motion: interval spills past ±SITE_HALF, use whole window
+        jd_f = grid(jd_lo, jd_hi, SITE_STEP)
+        s_f = site_sep(jd_f)
+
+    # ── 1-minute scan around the coarse minimum, merged into the grid ──────
+    mi = int(np.argmin(s_f))
+    jd_1 = grid(jd_f[max(mi - 1, 0)], jd_f[min(mi + 1, len(jd_f) - 1)], 1.0)
+    jd_f = np.concatenate([jd_f, jd_1])
+    s_f = np.concatenate([s_f, site_sep(jd_1)])
+    order = np.argsort(jd_f)
+    jd_f, s_f = jd_f[order], s_f[order]
     mi = int(np.argmin(s_f))
 
     if s_f[mi] >= THRESH_FINE:
-        continue  # minimum doesn't reach 1′
+        continue  # minimum doesn't reach threshold
 
-    # Find first/last indices where sep < 1′ in the 1-minute array
+    # Find first/last indices where sep < threshold
     below = s_f < THRESH_FINE
     i_en = int(np.argmax(below))
     i_ex = len(below) - 1 - int(np.argmax(below[::-1]))
 
-    # Bisect precise entry and exit
+    # Refine precise entry and exit
     jd_en = (
-        bisect_sep(jd_f[i_en - 1], jd_f[i_en], entering=True, threshold=THRESH_FINE)
+        refine_crossing(jd_f[i_en - 1], jd_f[i_en], entering=True, threshold=THRESH_FINE)
         if i_en > 0
         else jd_f[0]
     )
     jd_ex = (
-        bisect_sep(jd_f[i_ex], jd_f[i_ex + 1], entering=False, threshold=THRESH_FINE)
-        if i_ex < n_pts - 1
+        refine_crossing(jd_f[i_ex], jd_f[i_ex + 1], entering=False, threshold=THRESH_FINE)
+        if i_ex < len(jd_f) - 1
         else jd_f[-1]
     )
 
@@ -304,7 +363,6 @@ for jd_lo, jd_hi in windows:
 
     # ── Elongation check (visibility criterion 1) ─────────────────────────
     t1 = ts.tt_jd(np.array([jd_c]))
-    obs = earth + obs_site
     aJ = obs.at(t1).observe(jup).apparent()
     aS = obs.at(t1).observe(sun).apparent()
     elong = float(aJ.separation_from(aS).degrees[0])

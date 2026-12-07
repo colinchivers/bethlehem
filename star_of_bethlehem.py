@@ -28,7 +28,7 @@ from skyfield.framelib import ecliptic_frame
 MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
 SEP = "=" * 72
 _1M = 1.0 / 60.0       # 1 arcminute in degrees
-_JV_WINDOW = 6 * _1M   # 6 arcminutes threshold for extended window reporting
+_JV_WINDOW = 5 * _1M   # 6 arcminutes threshold for extended window reporting
 _R_JUP_EQ_KM  = 71492.0   # IAU 2015 equatorial radius (1 bar level)
 _R_JUP_POL_KM = 66854.0   # IAU 2015 polar radius
 _R_VEN_KM     = 6051.8    # IAU 2015 mean radius (solid surface)
@@ -302,6 +302,19 @@ def event_1_jv_conjunctions(ctx):
                                entering=False, threshold=threshold)
             return t_en, t_ex
 
+        def _mid_str(site, t):
+            """Alt/az of the great-circle midpoint between Jupiter and Venus."""
+            obs = (ctx.earth + site).at(t)
+            vecs = []
+            for body in (ctx.jup, ctx.ven):
+                alt, az, _ = obs.observe(body).apparent().altaz(temperature_C=20, pressure_mbar=1013)
+                a, z = alt.radians, az.radians
+                vecs.append(np.array([np.cos(a) * np.cos(z), np.cos(a) * np.sin(z), np.sin(a)]))
+            m = vecs[0] + vecs[1]
+            alt_m = np.degrees(np.arctan2(m[2], np.hypot(m[0], m[1])))
+            az_m = np.degrees(np.arctan2(m[1], m[0])) % 360
+            return f"midpoint alt {alt_m:+6.2f}°  az {az_m:6.2f}° ({_compass_pt(az_m)})"
+
         w1_jer = _window(ctx.jerusalem, zv_jer, 2 * _1M)
         w1_bab = _window(ctx.babylon,   zv_bab, 2 * _1M)
         wd_jer = _window(ctx.jerusalem, zv_jer, _JV_WINDOW)
@@ -325,14 +338,18 @@ def event_1_jv_conjunctions(ctx):
         if wd_jer:
             t_en, t_ex = wd_jer
             print(f"    Within {_JV_WINDOW*60:.0f}′ of separation:")
-            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 35.2137)})")
-            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 35.2137)})")
+            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 35.2137)})  "
+                  f"{_mid_str(ctx.jerusalem, t_en)}")
+            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 35.2137)})  "
+                  f"{_mid_str(ctx.jerusalem, t_ex)}")
             print(f"      Duration: {t_ex.tt - t_en.tt:.2f} days")
         if w1_jer:
             t_en, t_ex = w1_jer
             print("    Within 2′ of separation:")
-            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 35.2137)})")
-            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 35.2137)})")
+            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 35.2137)})  "
+                  f"{_mid_str(ctx.jerusalem, t_en)}")
+            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 35.2137)})  "
+                  f"{_mid_str(ctx.jerusalem, t_ex)}")
             print(f"      Duration: {(t_ex.tt - t_en.tt) * 1440:.1f} min")
         print("  From BABYLON")
         print(f"    Closest approach : {fmt(t_jv_bab, hhmm=True)}")
@@ -347,14 +364,18 @@ def event_1_jv_conjunctions(ctx):
         if wd_bab:
             t_en, t_ex = wd_bab
             print(f"    Within {_JV_WINDOW*60:.0f}′ of separation:")
-            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 44.4215)})")
-            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 44.4215)})")
+            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 44.4215)})  "
+                  f"{_mid_str(ctx.babylon, t_en)}")
+            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 44.4215)})  "
+                  f"{_mid_str(ctx.babylon, t_ex)}")
             print(f"      Duration: {t_ex.tt - t_en.tt:.2f} days")
         if w1_bab:
             t_en, t_ex = w1_bab
             print("    Within 2′ of separation:")
-            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 44.4215)})")
-            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 44.4215)})")
+            print(f"      Enter : {fmt(t_en, hhmm=True)}  (local {_lst_str(t_en, 44.4215)})  "
+                  f"{_mid_str(ctx.babylon, t_en)}")
+            print(f"      Leave : {fmt(t_ex, hhmm=True)}  (local {_lst_str(t_ex, 44.4215)})  "
+                  f"{_mid_str(ctx.babylon, t_ex)}")
             print(f"      Duration: {(t_ex.tt - t_en.tt) * 1440:.1f} min")
     print()
 
