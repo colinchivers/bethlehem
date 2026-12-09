@@ -1,4 +1,6 @@
-de422.bsp
+*.bsp
+*.dat
+*.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

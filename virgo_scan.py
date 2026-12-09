@@ -2,8 +2,8 @@
 """
 virgo_scan.py
 
-Scans a configurable date range for dates when the Sun is "in" the
-constellation Virgo and the Moon is near the "feet" of Virgo,
+Scans a configurable date range for dates when the Sun is "clothing" the
+body of Virgo (head to hips, not the feet) and the Moon is near the "feet" of Virgo,
 as seen from a chosen location.  The combination is associated with the sign
 described in Revelation 12:1.
 
@@ -15,6 +15,8 @@ Astronomical year -2 = 3 BC.
 """
 
 import argparse
+import numpy as np
+from skyfield import almanac
 from skyfield.api import load, wgs84, N, E
 from skyfield.framelib import ecliptic_frame
 
@@ -30,7 +32,7 @@ CITIES = {
 }
 
 parser = argparse.ArgumentParser(
-    description="Scan a date range for Sun-in-Virgo + Moon-at-feet-of-Virgo.",
+    description="Scan a date range for Sun-on-body-of-Virgo + Moon-at-feet-of-Virgo.",
     epilog="Available cities: " + ", ".join(CITIES),
 )
 parser.add_argument(
@@ -44,12 +46,20 @@ parser.add_argument("--lat", type=float, metavar="DEG", help="Custom latitude °
 parser.add_argument("--lon", type=float, metavar="DEG", help="Custom longitude °E")
 parser.add_argument("--name", type=str, metavar="NAME", default="Custom site")
 parser.add_argument(
-    "--start", type=int, nargs=2, metavar=("YEAR", "MONTH"), default=[-2, 7],
-    help="Start year and month (astronomical year, default: -2 7 = Jul 3 BC)",
+    "--start", type=int, metavar="YEAR", default=-2,
+    help="Start year, from 1 Jan (astronomical year, default: -2 = 3 BC)",
 )
 parser.add_argument(
-    "--end", type=int, nargs=2, metavar=("YEAR", "MONTH"), default=[-2, 12],
-    help="End year and month (astronomical year, default: -2 12 = Dec 3 BC)",
+    "--end", type=int, metavar="YEAR",
+    help="End year, through 31 Dec (astronomical year, default: same as --start)",
+)
+parser.add_argument(
+    "--min-moon-age", type=float, metavar="DAYS", default=1.0,
+    help="Min days since conjunction for the crescent to be visible (default: 1.0)",
+)
+parser.add_argument(
+    "--max-moon-age", type=float, metavar="DAYS", default=2.0,
+    help="Max days since conjunction for the start of the lunar month (default: 2.0)",
 )
 
 args = parser.parse_args()
@@ -64,9 +74,9 @@ else:
         parser.error(f"Unknown city '{args.location}'. Available: {', '.join(CITIES)}")
     obs_lat, obs_lon, obs_name = CITIES[key]
 
-start_year, start_month = args.start
-end_year, end_month = args.end
-if (start_year, start_month) > (end_year, end_month):
+start_year = args.start
+end_year = args.end if args.end is not None else start_year
+if start_year > end_year:
     parser.error("--start must not be later than --end")
 
 # ── Constellation boundary approximations (ICRS/J2000, degrees) ───────────────
@@ -82,6 +92,15 @@ if (start_year, start_month) > (end_year, end_month):
 #   Dec  −20°  –   0°
 # The moon being "at/under her feet" is satisfied when it is in this
 # region, or just south of it (Dec just below −20°).
+#
+# "Clothed with the sun" — the Sun must be on Virgo's body, not her feet.
+# The figure runs from the head (β Vir, RA ≈ 177.7°) through the torso
+# (γ, δ Vir ≈ 190–194°) to the hips (ζ Vir ≈ 203.7°, with Spica ≈ 201.3°
+# in her hand).  The feet stars (ι, κ, λ Vir ≈ 213–214°, μ Vir ≈ 220.8°)
+# lie further east, so the body region is capped at RA 205°.
+#
+# The Moon must also be east of the Sun (greater RA): Virgo's feet point
+# east of her body, so a Moon west of the Sun sits above her, not beneath.
 
 VIRGO_RA_MIN = 174.0  # 11h 36m
 VIRGO_RA_MAX = 228.0  # 15h 12m
@@ -94,9 +113,17 @@ FEET_RA_MAX = 225.0  # 15h 00m
 FEET_DEC_MIN = -20.0
 FEET_DEC_MAX = 0.0
 
+# Body sub-region for the Sun (head → hips)
+BODY_RA_MIN = VIRGO_RA_MIN  # 11h 36m
+BODY_RA_MAX = 205.0  # 13h 40m
+
 
 def in_virgo(ra: float, dec: float) -> bool:
     return VIRGO_RA_MIN <= ra <= VIRGO_RA_MAX and VIRGO_DEC_MIN <= dec <= VIRGO_DEC_MAX
+
+
+def in_body(ra: float, dec: float) -> bool:
+    return in_virgo(ra, dec) and BODY_RA_MIN <= ra <= BODY_RA_MAX
 
 
 def in_feet(ra: float, dec: float) -> bool:
@@ -104,11 +131,15 @@ def in_feet(ra: float, dec: float) -> bool:
 
 
 def phase_name(deg: float) -> str:
-    """Approximate lunar phase label from elongation angle."""
+    """Approximate lunar phase label from elongation angle.
+
+    "new" is limited to within ~10° of the Sun, roughly where the Moon
+    becomes invisible to the naked eye.
+    """
     d = deg % 360
-    if d < 22 or d > 338:
+    if d < 10 or d > 350:
         return "new"
-    if 22 <= d < 68:
+    if 10 <= d < 68:
         return "waxing crescent"
     if 68 <= d < 112:
         return "first quarter"
@@ -190,28 +221,17 @@ def _era(y: int) -> str:
     return f"{-y+1} BC" if y <= 0 else f"{y} AD"
 
 
-def _month_label(year: int, month: int) -> str:
-    return f"1 {MONTHS[month-1]} {_era(year)}"
-
-
-def _last_day_label(year: int, month: int) -> str:
-    d = _days_in_month(year, month)
-    return f"{d} {MONTHS[month-1]} {_era(year)}"
-
-
-scan_days = []
-yr, mo = start_year, start_month
-while (yr, mo) <= (end_year, end_month):
-    for da in range(1, _days_in_month(yr, mo) + 1):
-        scan_days.append((yr, mo, da))
-    mo += 1
-    if mo > 12:
-        mo, yr = 1, yr + 1
+scan_days = [
+    (yr, mo, da)
+    for yr in range(start_year, end_year + 1)
+    for mo in range(1, 13)
+    for da in range(1, _days_in_month(yr, mo) + 1)
+]
 
 print(f"Observer  : {obs_name}  ({obs_lat:.4f}°N, {obs_lon:.4f}°E)")
 print(
-    f"Scan range: {_month_label(start_year, start_month)} – "
-    f"{_last_day_label(end_year, end_month)}  ({len(scan_days)} days, noon TT each day)"
+    f"Scan range: 1 Jan {_era(start_year)} – 31 Dec {_era(end_year)}"
+    f"  ({len(scan_days)} days, noon TT each day)"
 )
 print()
 print(
@@ -219,16 +239,38 @@ print(
     f"  Dec {VIRGO_DEC_MIN:+.0f}°–{VIRGO_DEC_MAX:+.0f}°"
 )
 print(
-    f"Feet sub-region           : RA {FEET_RA_MIN:.0f}°–{FEET_RA_MAX:.0f}°"
+    f"Body sub-region (Sun)     : RA {BODY_RA_MIN:.0f}°–{BODY_RA_MAX:.0f}°"
+)
+print(
+    f"Feet sub-region (Moon)    : RA {FEET_RA_MIN:.0f}°–{FEET_RA_MAX:.0f}°"
     f"  Dec {FEET_DEC_MIN:+.0f}°–{FEET_DEC_MAX:+.0f}°"
 )
+print(
+    f"Lunar month start         : Moon age {args.min_moon_age:.1f}–{args.max_moon_age:.1f} d"
+    " since conjunction"
+)
 print()
+
+# ── New moons (conjunctions), for Moon age ────────────────────────────────────
+# Pad the search window so the conjunction preceding the first scan day is found.
+y0, m0, d0 = scan_days[0]
+y1, m1, d1 = scan_days[-1]
+t_phases, phases = almanac.find_discrete(
+    ts.tt(y0, m0, d0 - 35), ts.tt(y1, m1, d1 + 1), almanac.moon_phases(eph)
+)
+new_moon_jds = t_phases.tt[phases == 0]
+
+
+def moon_age(t) -> float:
+    """Days since the most recent conjunction."""
+    return t.tt - new_moon_jds[np.searchsorted(new_moon_jds, t.tt) - 1]
+
 
 # ── Column headers ────────────────────────────────────────────────────────────
 H1 = (
     f"{'Date (Gregorian)':<15}  {'(Julian)':>15}  "
-    f"{'Sun RA°':>7}  {'Sun Dec°':>8}  {'In Virgo':>8}    "
-    f"{'Moon RA°':>8}  {'Moon Dec°':>9}  {'Phase':>7}  {'Elng°':>5}  {'Feet?':>5}  "
+    f"{'Sun RA°':>7}  {'Sun Dec°':>8}  {'On body':>8}    "
+    f"{'Moon RA°':>8}  {'Moon Dec°':>9}  {'Phase':>7}  {'Elng°':>5}  {'Age d':>5}  {'Feet?':>5}  "
     f"{'Moon ecl lon°':>13}"
 )
 print(H1)
@@ -259,10 +301,13 @@ for yr, mo, da in scan_days:
     # Lunar phase: elongation of moon from sun (ecliptic longitude difference)
     elong_d = (moon_lon_d - sun_lon_d) % 360.0
     ph = phase_name(elong_d)
+    age_d = moon_age(t)
+    month_start = args.min_moon_age <= age_d <= args.max_moon_age
 
-    sun_in_v = in_virgo(sun_ra_d, sun_dec_d)
-    moon_feet = in_feet(moon_ra_d, moon_dec_d)
-    flag = "  ◄◄◄ MATCH" if (sun_in_v and moon_feet) else ""
+    sun_in_v = in_body(sun_ra_d, sun_dec_d)
+    moon_feet = in_feet(moon_ra_d, moon_dec_d) and moon_ra_d > sun_ra_d
+    is_match = sun_in_v and moon_feet and month_start
+    flag = "  ◄◄◄ MATCH" if is_match else ""
 
     # Julian date label (same JD, calendar shifted by JULIAN_OFFSET)
     jd_julian = t.tt + JULIAN_OFFSET
@@ -273,11 +318,11 @@ for yr, mo, da in scan_days:
     print(
         f"{fmt(t):<15}  {jul_label:<15}  "
         f"{sun_ra_d:7.2f}  {sun_dec_d:+8.2f}  {str(sun_in_v):>8}    "
-        f"{moon_ra_d:8.2f}  {moon_dec_d:+9.2f}  {ph:>15}  {elong_d:5.1f}  {str(moon_feet):>5}  "
+        f"{moon_ra_d:8.2f}  {moon_dec_d:+9.2f}  {ph:>15}  {elong_d:5.1f}  {age_d:5.2f}  {str(moon_feet):>5}  "
         f"{moon_lon_d:13.2f}{flag}"
     )
 
-    if sun_in_v and moon_feet:
+    if is_match:
         matches.append(
             (
                 fmt(t),
@@ -288,6 +333,7 @@ for yr, mo, da in scan_days:
                 moon_dec_d,
                 elong_d,
                 ph,
+                age_d,
                 moon_lon_d,
             )
         )
@@ -296,18 +342,18 @@ for yr, mo, da in scan_days:
 DIV = "═" * 100
 print()
 print(DIV)
-print(f"\nSun-in-Virgo ∧ Moon-in-feet-of-Virgo : {len(matches)} day(s) found\n")
+print(f"\nSun-on-body-of-Virgo ∧ Moon-in-feet-of-Virgo ∧ start of lunar month : {len(matches)} day(s) found\n")
 if matches:
-    for date, julian_date, sra, sdec, mra, mdec, el, ph, mlon in matches:
+    for date, julian_date, sra, sdec, mra, mdec, el, ph, age, mlon in matches:
         print(f"  {date}  =  {julian_date}")
         print(f"    Sun  : RA {sra:.2f}°  Dec {sdec:+.2f}°")
         print(f"    Moon : RA {mra:.2f}°  Dec {mdec:+.2f}°  ecl lon {mlon:.2f}°")
-        print(f"    Phase: {ph}  (elongation {el:.1f}°)")
+        print(f"    Phase: {ph}  (elongation {el:.1f}°, age {age:.2f} d)")
         print()
 
-# ── Also report all Sun-in-Virgo days, for reference ─────────────────────────
+# ── Also report all Sun-on-body-of-Virgo days, for reference ─────────────────────────
 print(DIV)
-print("\nAll Sun-in-Virgo days in the scan period:\n")
+print("\nAll Sun-on-body-of-Virgo days in the scan period:\n")
 
 in_virgo_run = []
 prev_virgo = False
@@ -317,7 +363,7 @@ for yr, mo, da in scan_days:
     sun_ra, sun_dec, _ = sun_app.radec()
     sun_ra_d = sun_ra.hours * 15.0
     sun_dec_d = sun_dec.degrees
-    cur_virgo = in_virgo(sun_ra_d, sun_dec_d)
+    cur_virgo = in_body(sun_ra_d, sun_dec_d)
     if cur_virgo and not prev_virgo:
         in_virgo_run.append([fmt(t), None])
     if not cur_virgo and prev_virgo:
@@ -325,7 +371,7 @@ for yr, mo, da in scan_days:
     prev_virgo = cur_virgo
 
 if in_virgo_run and in_virgo_run[-1][1] is None:
-    in_virgo_run[-1][1] = fmt(ts.tt(end_year, end_month, _days_in_month(end_year, end_month), 12))
+    in_virgo_run[-1][1] = fmt(ts.tt(end_year, 12, 31, 12))
 
 for start, end in in_virgo_run:
     print(f"  {start}  –  {end}")

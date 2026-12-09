@@ -22,8 +22,10 @@ from dataclasses import dataclass
 
 import numpy as np
 from skyfield import almanac
-from skyfield.api import E, N, Star, load, wgs84
+from skyfield.api import E, N, load, wgs84
 from skyfield.framelib import ecliptic_frame
+
+from bethlehem import REGULUS, hip_star
 
 MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
 SEP = "=" * 72
@@ -924,6 +926,20 @@ def event_7_lunar_eclipse(ctx):
     print(    f"    Penumbral (P1–P4) : {_dur(t_P1, t_P4)}")
     print()
 
+    site    = ctx.earth + ctx.jerusalem
+    moon_app = site.at(t_peak).observe(ctx.moon).apparent()
+    print("  Positions at maximum (Jerusalem)")
+    for name, body in (("Jupiter", ctx.jup), ("Venus", ctx.ven), ("Regulus", ctx.regulus)):
+        app = site.at(t_peak).observe(body).apparent()
+        alt, az, _ = app.altaz(temperature_C=10, pressure_mbar=1013)
+        ecl_lat, ecl_lon, _ = app.frame_latlon(ecliptic_frame)
+        moon_sep = app.separation_from(moon_app).degrees
+        flag = "" if alt.degrees > 0 else "  [below horizon]"
+        print(f"    {name:<8}: alt {alt.degrees:+6.2f}°  az {az.degrees:6.2f}° ({_compass_pt(az.degrees):>3})"
+              f"  ecl lon {ecl_lon.degrees:7.3f}°  lat {ecl_lat.degrees:+.3f}°"
+              f"  from Moon {moon_sep:6.2f}°{flag}")
+    print()
+
 
 def event_moon_regulus_occultations(ctx):
     print(SEP)
@@ -1133,7 +1149,7 @@ def main():
     jup     = eph["jupiter barycenter"]
     ven     = eph["venus barycenter"]
     moon    = eph["moon"]
-    regulus = Star(ra_hours=(10, 8, 22.311), dec_degrees=(11, 58, 1.95))
+    regulus = hip_star(REGULUS)
     babylon  = wgs84.latlon(32.5427 * N, 44.4215 * E)
     jerusalem = wgs84.latlon(31.7683 * N, 35.2137 * E)
 

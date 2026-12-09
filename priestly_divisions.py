@@ -171,9 +171,10 @@ def main():
     print(f"Observer: {result.loc_name}")
     print(SEP)
     print()
-    print(f"  1 Tishri AM {am_year}:              {tishri0.greg_str}")
+    # tishri*.greg_str is the evening on which 1 Tishri begins; add 1 for its daytime.
+    print(f"  1 Tishri AM {am_year} (daytime):     {fmt_date(engine.ts.tt_jd(tishri0.evening_jd + 1))}")
     print(f"  Sabbath (daytime) on/before:    {fmt_date(engine.ts.tt_jd(sab0_ev + 1))}")
-    print(f"  1 Tishri AM {am_year + 1}:              {tishri1.greg_str}")
+    print(f"  1 Tishri AM {am_year + 1} (daytime):     {fmt_date(engine.ts.tt_jd(tishri1.evening_jd + 1))}")
     print(f"  Sabbath (daytime) on/before:    {fmt_date(engine.ts.tt_jd(sab1_ev + 1))}")
     print(f"  Weeks in cycle:                 {n_weeks}")
     print()

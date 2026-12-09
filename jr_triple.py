@@ -39,8 +39,9 @@ Usage:
 import argparse
 import sys
 import numpy as np
-from skyfield.api import load, Star, wgs84, N, E
+from skyfield.api import load, wgs84, N, E
 from skyfield.framelib import ecliptic_J2000_frame as ecliptic_frame
+from bethlehem import hip_star, REGULUS
 
 # ── City database ──────────────────────────────────────────────────────────────
 CITIES = {
@@ -142,7 +143,7 @@ print("Loaded.\n", flush=True)
 earth = eph["earth"]
 sun = eph["sun"]
 jup = eph["jupiter barycenter"]
-regulus = Star(ra_hours=(10, 8, 22.311), dec_degrees=(11, 58, 1.95))
+regulus = hip_star(REGULUS)
 
 obs_site = wgs84.latlon(obs_lat * N, obs_lon * E)
 
