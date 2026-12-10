@@ -10,9 +10,8 @@ Events detected:
   3. Moon & Jupiter at Regulus           (around 2nd J-R conjunction)
   4. Jupiter stationary points           (first & second stations)
   5. Jupiter heliacal rising
-  6. Jupiter alt/az — weekly, 60 min before sunrise
-  7. Total lunar eclipse — 1 BC January
-  8. Moon–Regulus closest visible approach after 3rd J-R conjunction
+  6. Total lunar eclipse — 1 BC January
+  7. Moon–Regulus closest visible approach after 3rd J-R conjunction
 
 Uses JPL DE422 ephemeris via Skyfield (vectorised for speed).
 """
@@ -59,11 +58,6 @@ def _lst_str(t, lon_deg):
 
 def _compass_pt(az_deg):
     return _COMPASS[round(az_deg / 22.5) % 16]
-
-
-def _local_h(jd_ut1):
-    """UT1 JD → local mean solar time in hours (Jerusalem)."""
-    return (((jd_ut1 + 0.5) % 1.0) * 24.0 + _JER_LON / 15.0) % 24.0
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +150,7 @@ def _bisect_sep(ctx, site, bodyA, bodyB, jd_lo, jd_hi, entering, threshold=_1M):
 
 
 # ---------------------------------------------------------------------------
-# Eclipse helpers (used only by event_7)
+# Eclipse helpers (used only by event_6)
 # ---------------------------------------------------------------------------
 
 _RE = 6378.1
@@ -719,129 +713,11 @@ def event_5_heliacal_rising(ctx, av: float):
     print()
 
 
-def event_6_weekly_altaz(ctx, av: float):
-    print(SEP)
-    print("EVENT 6: JUPITER ALT/AZ — WEEKLY, AT SUN ALTITUDE OF AUG 2 BC HELIACAL RISING")
-    print("Observer : Jerusalem")
-    print("Time     : Sun at same altitude as during the 29 Aug 2 BC heliacal rising")
-    print(SEP)
-
-    # --- Find the heliacal rising around 29 Aug 2 BC (year -1) ---
-    heliacal_idxs = [
-        i for i in range(1, ctx.n_days)
-        if ctx.morning_jer[i]
-        and ctx.jup_elong_jer[i - 1] < av
-        and ctx.jup_elong_jer[i] >= av
-    ]
-    if not heliacal_idxs:
-        print("  ERROR: No heliacal rising found.\n")
-        return
-
-    t_target_tt = ctx.ts.tt(-1, 8, 27).tt
-    best_idx = min(heliacal_idxs, key=lambda i: abs(ctx.jd_daily[i] - t_target_tt))
-
-    f_jr = almanac.risings_and_settings(ctx.eph, ctx.jup, ctx.jerusalem)
-    t0_hr = ctx.ts.tt_jd(ctx.jd_daily[max(0, best_idx - 2)])
-    t1_hr = ctx.ts.tt_jd(ctx.jd_daily[min(ctx.n_days - 1, best_idx + 3)])
-    hr_t, hr_ev = almanac.find_discrete(t0_hr, t1_hr, f_jr)
-    jup_rises = [hr_t[k] for k in range(len(hr_t)) if hr_ev[k] == 1]
-
-    t_hr = None
-    for jr in jup_rises:
-        if elong_arr(ctx, ctx.jerusalem, ctx.jup, ctx.ts.tt_jd(np.array([jr.tt])))[0] >= av:
-            t_hr = jr
-            break
-    if t_hr is None:
-        t_hr = jup_rises[0] if jup_rises else ctx.times_d[best_idx]
-
-    sun_app_hr = (ctx.earth + ctx.jerusalem).at(t_hr).observe(ctx.sun).apparent()
-    target_sun_alt_obj, _, _ = sun_app_hr.altaz(temperature_C=20, pressure_mbar=1013)
-    target_alt_deg = target_sun_alt_obj.degrees
-
-    print(f"  Heliacal rising ref : {fmt(t_hr, hhmm=True)}")
-    print(f"  Sun altitude ref    : {target_alt_deg:.3f}°")
-    print()
-
-    # --- Find sunrises over the weekly window ---
-    f_sr = almanac.risings_and_settings(ctx.eph, ctx.sun, ctx.jerusalem)
-    sr_t, sr_ev = almanac.find_discrete(ctx.ts.tt(-1, 8, 27), ctx.ts.tt(0, 1, 2), f_sr)
-    sunrises = np.array([t.tt for t, ev in zip(sr_t, sr_ev) if ev == 1])
-
-    if len(sunrises) == 0:
-        print("  ERROR: Could not find sunrises.\n")
-        return
-
-    s_start   = ctx.ts.tt(-1, 8, 27).tt
-    w_end_tt  = ctx.ts.tt(0, 1, 2).tt
-    n_weeks   = int((w_end_tt - s_start) / 7) + 2
-
-    def _sun_alt_deg(jd_tt):
-        app = (ctx.earth + ctx.jerusalem).at(ctx.ts.tt_jd(jd_tt)).observe(ctx.sun).apparent()
-        return app.altaz(temperature_C=20, pressure_mbar=1013)[0].degrees
-
-    def _find_crossing(sr_tt):
-        """Bisect to find TT JD when sun alt = target_alt_deg in the morning before sunrise."""
-        lo = sr_tt - 4.0 / 24.0
-        hi = sr_tt
-        if _sun_alt_deg(lo) > target_alt_deg:
-            return None
-        for _ in range(50):
-            mid = (lo + hi) / 2
-            if _sun_alt_deg(mid) < target_alt_deg:
-                lo = mid
-            else:
-                hi = mid
-            if (hi - lo) * 1440 < 0.1:
-                break
-        return (lo + hi) / 2
-
-    week_obs_tt, week_sr_tt = [], []
-    for w in range(n_weeks):
-        wjd = s_start + w * 7
-        if wjd > w_end_tt:
-            break
-        i = int(np.searchsorted(sunrises, wjd))
-        if i >= len(sunrises):
-            break
-        sr = sunrises[i]
-        obs_tt = _find_crossing(sr)
-        if obs_tt is None:
-            continue
-        week_sr_tt.append(sr)
-        week_obs_tt.append(obs_tt)
-
-    obs_times = ctx.ts.tt_jd(np.array(week_obs_tt))
-    app6 = (ctx.earth + ctx.jerusalem).at(obs_times).observe(ctx.jup).apparent()
-    alts, azs, _ = app6.altaz(temperature_C=20, pressure_mbar=1013)
-    alts = alts.degrees
-    azs  = azs.degrees
-
-    obs_ut1_arr = np.array([ctx.ts.tt_jd(jd).ut1 for jd in week_obs_tt])
-    sr_ut1_arr  = np.array([ctx.ts.tt_jd(jd).ut1 for jd in week_sr_tt])
-
-    hdr = (
-        f"  {'Date':<20}  {'Obs (local)':>11}  "
-        f"{'Sunrise':>8}  {'Altitude':>9}  {'Azimuth':>9}  Direction"
-    )
-    print(hdr)
-    print("  " + "—" * (len(hdr) - 2))
-    for i in range(len(obs_times)):
-        obs_lh = _local_h(obs_ut1_arr[i])
-        sr_lh  = _local_h(sr_ut1_arr[i])
-        print(
-            f"  {fmt(obs_times[i]):<20}  "
-            f"{int(obs_lh):02d}:{int((obs_lh % 1)*60):02d}        "
-            f"{int(sr_lh):02d}:{int((sr_lh % 1)*60):02d}   "
-            f"{alts[i]:8.2f}°  {azs[i]:8.2f}°  {_compass_pt(azs[i])}"
-        )
-    print()
-
-
-def event_7_lunar_eclipse(ctx):
+def event_6_lunar_eclipse(ctx):
     from skyfield import eclipselib
 
     print(SEP)
-    print("EVENT 7: TOTAL LUNAR ECLIPSE — 1 BC JANUARY")
+    print("EVENT 6: TOTAL LUNAR ECLIPSE — 1 BC JANUARY")
     print(SEP)
 
     t0_ecl = ctx.ts.utc(0, 1, 1)
@@ -1030,9 +906,9 @@ def event_moon_regulus_occultations(ctx):
 
 
 
-def event_8_moon_regulus_after_jr3(ctx, t_jr3_jd: float):
+def event_7_moon_regulus_after_jr3(ctx, t_jr3_jd: float):
     print(SEP)
-    print("EVENT 8: MOON–REGULUS CLOSEST VISIBLE APPROACH AFTER 3RD J-R CONJUNCTION")
+    print("EVENT 7: MOON–REGULUS CLOSEST VISIBLE APPROACH AFTER 3RD J-R CONJUNCTION")
     print("Observer : Jerusalem  (visibility: moon & Regulus above horizon, sun below)")
     print(SEP)
 
@@ -1182,10 +1058,9 @@ def main():
     event_4_stationary_points(ctx)
     event_regulus_heliacal_rising(ctx)
     event_5_heliacal_rising(ctx, args.av)
-    event_6_weekly_altaz(ctx, args.av)
-    event_7_lunar_eclipse(ctx)
+    event_6_lunar_eclipse(ctx)
     event_moon_regulus_occultations(ctx)
-    event_8_moon_regulus_after_jr3(ctx, t_jr3_jd)
+    event_7_moon_regulus_after_jr3(ctx, t_jr3_jd)
 
     print()
     print(SEP)
