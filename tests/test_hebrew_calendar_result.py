@@ -126,7 +126,7 @@ class TestHebrewCalendarResultSaveLoad:
             "end_year",
             "sabbatical_transfer",
             "sabbatical_cycle",
-            "sukkot_rule",
+            "pentecost_earliest",
             "calendar",
         }
 

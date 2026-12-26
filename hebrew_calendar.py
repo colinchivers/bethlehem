@@ -13,6 +13,17 @@ from bethlehem import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def parse_month_day(text: str) -> tuple[int, int]:
+    """Parse 'MM-DD' into (month, day)."""
+    try:
+        m, d = (int(x) for x in text.split("-"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected MM-DD, got {text!r}")
+    if not (1 <= m <= 12 and 1 <= d <= 31):
+        raise argparse.ArgumentTypeError(f"invalid month/day {text!r}")
+    return m, d
+
+
 def parse_args():
     p = argparse.ArgumentParser(
         description="Reconstruct the observation-based Hebrew lunisolar calendar.",
@@ -27,10 +38,10 @@ Examples:
   python hebrew_calendar.py --start -5 --end 0
   python hebrew_calendar.py --location babylon
   python hebrew_calendar.py --location avaris --start -5 --end 0
-  python hebrew_calendar.py --equinox-buffer 2            # full moon may precede equinox by 2 days
+  python hebrew_calendar.py --equinox-buffer 2            # equinox reckoning off by 2 days
   python hebrew_calendar.py --sabbatical-transfer         # no Adar II in Sabbatical/post-Sabbatical years
   python hebrew_calendar.py --sabbatical-transfer --sabbatical-cycle wacholder
-  python hebrew_calendar.py --no-sukkot-rule              # spring-equinox rule only
+  python hebrew_calendar.py --pentecost-earliest 05-20    # Shavuot must fall on/after 20 May
 """,
     )
     p.add_argument(
@@ -59,8 +70,9 @@ Examples:
         default=0.0,
         metavar="DAYS",
         help=(
-            "allow the Nisan full moon to precede the spring equinox by this many days "
-            "(accounts for imprecise ancient equinox reckoning; default: 0)"
+            "allow Passover to precede the spring equinox, and require the autumn "
+            "equinox to precede 15 Tishri, by this many days (accounts for imprecise "
+            "ancient equinox reckoning; default: 0)"
         ),
     )
     p.add_argument(
@@ -83,13 +95,13 @@ Examples:
         ),
     )
     p.add_argument(
-        "--no-sukkot-rule",
-        dest="sukkot_rule",
-        action="store_false",
+        "--pentecost-earliest",
+        type=parse_month_day,
+        default=(5, 15),
+        metavar="MM-DD",
         help=(
-            "do not also intercalate when the autumn equinox would fall on or after "
-            "15 Tishri (b. Sanhedrin 13a, Ravina on Aherim: all of Sukkot must be in "
-            "the new season); the rule is on by default"
+            "earliest proleptic Gregorian date for Shavuot before the fruit sign "
+            "(Tosefta Sanhedrin 2:2) calls for intercalation; default: 05-15"
         ),
     )
     p.add_argument(
@@ -147,7 +159,7 @@ def main():
         equinox_buffer_days=args.equinox_buffer,
         sabbatical_transfer=args.sabbatical_transfer,
         sabbatical_cycle=args.sabbatical_cycle,
-        sukkot_rule=args.sukkot_rule,
+        pentecost_earliest=args.pentecost_earliest,
     )
     result = engine.build_calendar()
     result.print_calendar()

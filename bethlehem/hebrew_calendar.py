@@ -38,17 +38,31 @@ No Hebrew month is shorter than 29 days or longer than 30 days.
 
 Month naming
 ------------
-1 Nisan is defined as the first month whose full moon (≈ day 14-15 of the
-month, ≈ 14 days after new moon) falls on or after the spring equinox.
-If the candidate Nisan's full moon falls before the equinox, an intercalary
-Adar II is inserted and the following month becomes Nisan.
+Intercalation follows the two-out-of-three rule of Tosefta Sanhedrin 2:2:
+"The year is intercalated on account of three signs: the ripening of the
+grain, the fruit of the trees, and the equinox.  On account of two they
+intercalate, but on account of one they do not intercalate."  Each sign is
+read as a constraint on one pilgrimage festival.  For a candidate 1 Nisan, a
+sign calls for intercalation when its constraint fails:
 
-Sukkot rule (b. Sanhedrin 13a, Ravina's reading of Aherim; on by default):
-all of Sukkot, including the festival day of 15 Tishri, must fall in the new
-(autumn) season, so the autumn equinox must fall no later than 14 Tishri,
-i.e. before the sunset that begins 15 Tishri.  If the candidate Nisan would
-put the equinox on or after 15 Tishri, the year is intercalated and the
-following month becomes Nisan.  Disable with ``sukkot_rule=False``.
+  grain   (aviv; Passover)       — Passover (14 Nisan) must fall on or after
+          the spring equinox, i.e. the equinox must come before the sunset
+          that ends 14 Nisan.  (Shavuot is still counted from 16 Nisan.)
+  fruit   (first fruits; Pentecost) — Shavuot (the 50th day counted from
+          16 Nisan) must fall on or after a fixed proleptic Gregorian date,
+          15 May by default (``pentecost_earliest``).
+  equinox (tekufah; Sukkot)      — b. Sanhedrin 13a, Ravina's reading of
+          Aherim: all of Sukkot, including the festival day of 15 Tishri,
+          must fall in the new (autumn) season, so the autumn equinox must
+          come before the sunset that begins 15 Tishri.
+
+Starting from the earliest month whose Passover could be at most one month
+before the equinox, the first candidate on which fewer than two signs fire
+becomes 1 Nisan; otherwise an Adar II is inserted and the next month is
+tried.  The Pentecost date stands in for the agricultural state of the
+orchards, which varied from year to year; whenever the fruit sign decides
+the outcome (the other two signs disagree), the intercalation is flagged as
+agriculturally uncertain.
 
 Optional Sabbatical-year transfer (Tosefta Sanhedrin 2:9; cf. b. Sanh. 12a):
 a Sabbatical year and the year after it are not intercalated; the usual
@@ -84,7 +98,7 @@ actually intercalated in a given year) is noted where the decision was close.
 """
 
 import json
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict, field, fields
 from pathlib import Path
 
 import numpy as np
@@ -211,8 +225,9 @@ class CalendarEntry:
     """Local solar time (UT1 + longitude offset, 0–24 h) of the full moon; None if not found."""
 
     intercalation_uncertain: bool = field(default=False)
-    """True when this month is 1 Nisan and the full moon fell within one day of the spring
-    equinox, making the intercalation decision (add Adar II or not) genuinely ambiguous.
+    """True when this month is 1 Nisan and an astronomical sign (grain/Passover or
+    equinox/Sukkot) that decided the two-out-of-three vote was within one day of its
+    threshold, making the intercalation decision (add Adar II or not) genuinely ambiguous.
     In such years every subsequent month carries a ±1-month placement uncertainty."""
 
     sabbatical_transfer: bool = field(default=False)
@@ -220,10 +235,16 @@ class CalendarEntry:
     advanced) because an intercalation was transferred out of a Sabbatical or post-Sabbatical year
     (Tosefta Sanhedrin 2:9)."""
 
-    sukkot_intercalation: bool = field(default=False)
-    """True when this month is 1 Nisan and it was delayed by one month because the
-    earlier candidate would have put the autumn equinox on or after 15 Tishri
-    (Sukkot rule, b. Sanhedrin 13a)."""
+    intercalation_signs: list[str] = field(default_factory=list)
+    """When this month is 1 Nisan and the month before it was rejected as Nisan (an
+    Adar II was inserted), the signs of Tosefta Sanhedrin 2:2 that called for
+    intercalating: any of "grain", "fruit", "equinox".  Empty otherwise."""
+
+    pentecost_decisive: bool = field(default=False)
+    """True when this month is 1 Nisan and the fruit/Pentecost sign decided the
+    two-out-of-three vote (the grain and equinox signs disagreed).  The outcome then
+    depends on the state of the harvest, which the fixed Pentecost date only
+    approximates, so the intercalation is agriculturally uncertain."""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -342,7 +363,15 @@ class HebrewCalendarEngine:
     MOON_RADIUS_KM = 1737.4
     AU_KM = 149_597_870.7
     NISAN_WINDOW_DAYS = 40.0  # latest plausible Nisan start after spring equinox
-    INTERCALATION_BOUNDARY_DAYS = 1.0  # flag intercalation as uncertain if full moon is within this many days of the equinox
+    INTERCALATION_BOUNDARY_DAYS = 1.0  # flag intercalation as uncertain if a deciding equinox sign is within this many days of its threshold
+    SYNODIC_MONTH_DAYS = 29.530589
+    # Signs of Tosefta Sanhedrin 2:2, each read as a constraint on one festival.
+    SIGNS = ("grain", "fruit", "equinox")
+    SIGN_LABELS = {
+        "grain": "grain/Passover",
+        "fruit": "fruit/Pentecost",
+        "equinox": "equinox/Sukkot",
+    }
     SEQ_FROM_NISAN = [
         "Nisan",
         "Iyar",
@@ -368,7 +397,7 @@ class HebrewCalendarEngine:
         equinox_buffer_days: float = 0.0,
         sabbatical_transfer: bool = False,
         sabbatical_cycle: str = "zuckermann",
-        sukkot_rule: bool = True,
+        pentecost_earliest: tuple[int, int] = (5, 15),
     ):
         """
         Parameters
@@ -393,13 +422,14 @@ class HebrewCalendarEngine:
         sabbatical_cycle : str
             Which Sabbatical cycle the transfer uses: ``"zuckermann"`` (default)
             or ``"wacholder"`` (one year later).
-        sukkot_rule : bool
-            Also intercalate when the candidate Nisan would put the autumn
-            equinox on or after 15 Tishri, so that all of Sukkot falls in the
-            new season (b. Sanhedrin 13a, Ravina's reading of Aherim).  The
-            equinox buffer applies here too: the autumn equinox is reckoned
-            ``equinox_buffer_days`` later, which makes this rule stricter.
-            Default True.
+            The buffer applies to the grain/Passover sign (the spring equinox
+            threshold moves ``equinox_buffer_days`` earlier) and to the
+            equinox/Sukkot sign (the autumn equinox is reckoned
+            ``equinox_buffer_days`` later, which makes that sign stricter).
+        pentecost_earliest : (month, day)
+            Earliest proleptic Gregorian date on which Shavuot may fall
+            without the fruit sign of Tosefta Sanhedrin 2:2 calling for
+            intercalation.  Default ``(5, 15)``, i.e. 15 May.
         """
         if sabbatical_cycle not in SABBATICAL_EPOCHS:
             raise ValueError(
@@ -411,7 +441,7 @@ class HebrewCalendarEngine:
         self.equinox_buffer_days = equinox_buffer_days
         self.sabbatical_transfer = sabbatical_transfer
         self.sabbatical_cycle = sabbatical_cycle
-        self.sukkot_rule = sukkot_rule
+        self.pentecost_earliest = tuple(pentecost_earliest)
 
         loc_name, loc_lat, loc_lon = LOCATIONS[location_key]
         self.loc_name = loc_name
@@ -443,8 +473,10 @@ class HebrewCalendarEngine:
             if relevant:
                 self._scan_y0 = min(self._scan_y0, min(relevant) - 1)
                 self._scan_y1 = max(self._scan_y1, max(relevant) + 3)
-        self._t_scan_start = self.ts.tt(self._scan_y0, 2, 1)
-        # Nov 1 so the last year's Tishri (needed by the Sukkot rule) is found.
+        # Jan 1 so the first year's earliest Nisan candidate (up to a month
+        # before the equinox month) is found.
+        self._t_scan_start = self.ts.tt(self._scan_y0, 1, 1)
+        # Nov 1 so the last year's Tishri (needed by the equinox sign) is found.
         self._t_scan_end = self.ts.tt(self._scan_y1, 11, 1)
 
         # (body target id, horizon_deg) → (cache_start_jd, cache_end_jd, setting_jds)
@@ -548,6 +580,57 @@ class HebrewCalendarEngine:
         if sunset is None:
             return None
         return sunset.tt - (eq.tt + self.equinox_buffer_days)
+
+    def passover_margin_days(self, nisan_idx: int, month_starts: list, eq_jd: float):
+        """
+        Days from the (buffered) spring equinox to the sunset ending 14 Nisan,
+        if month_starts[nisan_idx] is 1 Nisan.  Positive means Passover falls on
+        or after the equinox (grain sign satisfied).  None if not evaluable.
+        """
+        # 14 Nisan ends at sunset on the 14th evening after the crescent evening.
+        sunset = self.find_sunset(month_starts[nisan_idx]["evening_jd"] + 14)
+        if sunset is None:
+            return None
+        return sunset.tt - (eq_jd - self.equinox_buffer_days)
+
+    def pentecost_jd(self, nisan_idx: int, month_starts: list) -> float:
+        """
+        Noon TT JD of the daytime of Shavuot, if month_starts[nisan_idx] is
+        1 Nisan: the 50th day counting the omer from 16 Nisan.  evening_jd is
+        noon TT of the crescent evening's civil date, so 1 Nisan's daytime is
+        evening_jd + 1, 16 Nisan's is evening_jd + 16, and Shavuot's is
+        evening_jd + 16 + 49.
+        """
+        return month_starts[nisan_idx]["evening_jd"] + 65
+
+    def pentecost_margin_days(self, nisan_idx: int, month_starts: list) -> int:
+        """
+        Whole days from ``pentecost_earliest`` to Shavuot (proleptic Gregorian
+        civil dates), if month_starts[nisan_idx] is 1 Nisan.  Zero or positive
+        means Shavuot is on or after that date (fruit sign satisfied).
+        """
+        jd = self.pentecost_jd(nisan_idx, month_starts)
+        y = self.ts.tt_jd(jd).tt_calendar()[0]
+        m, d = self.pentecost_earliest
+        return round(jd - self.ts.tt(y, m, d, 12).tt)
+
+    def intercalation_signs(
+        self, nisan_idx: int, month_starts: list, astro_year: int, eq_jd: float
+    ) -> dict:
+        """
+        Evaluate the three signs of Tosefta Sanhedrin 2:2 for month_starts[nisan_idx]
+        as a candidate 1 Nisan.  Returns {sign: (margin, fires)}, where margin is in
+        days (None if it cannot be evaluated) and fires is True when the sign calls
+        for intercalation.  A sign that cannot be evaluated does not fire.
+        """
+        grain = self.passover_margin_days(nisan_idx, month_starts, eq_jd)
+        fruit = self.pentecost_margin_days(nisan_idx, month_starts)
+        equinox = self.sukkot_margin_days(nisan_idx, month_starts, astro_year)
+        return {
+            "grain": (grain, grain is not None and grain <= 0),
+            "fruit": (fruit, fruit < 0),
+            "equinox": (equinox, equinox is not None and equinox <= 0),
+        }
 
     # ── Yallop crescent-visibility criterion ──────────────────────────────────
 
@@ -708,7 +791,7 @@ class HebrewCalendarEngine:
 
         # ── 1. New and full moons ─────────────────────────────────────────────
         print(
-            f"Finding new moons ({era(self._scan_y0)} Feb → {era(self._scan_y1)} Nov)…",
+            f"Finding new moons ({era(self._scan_y0)} Jan → {era(self._scan_y1)} Nov)…",
             flush=True,
         )
         phase_times, phase_idx = almanac.find_discrete(
@@ -747,85 +830,107 @@ class HebrewCalendarEngine:
                 )
         print()
 
-        # ── 4. Identify 1 Nisan for each year ────────────────────────────────
+        # ── 4. Identify 1 Nisan for each year (Tosefta Sanhedrin 2:2) ───────
+        print(
+            "Choosing 1 Nisan by the two-out-of-three signs (Tosefta Sanhedrin 2:2; "
+            f"Pentecost on/after {self.pentecost_earliest[1]} "
+            f"{MONTHS_GR[self.pentecost_earliest[0] - 1]})…"
+        )
         nisan_starts = {}           # astro_year → index into month_starts[]
-        nisan_intercalation_uncertain = set()  # astro years with boundary full moon
-        sukkot_delayed = set()  # astro years whose Nisan the Sukkot rule delayed
-        for astro_yr, eq_t in equinoxes.items():
+        nisan_intercalation_uncertain = set()  # astro years with a borderline deciding sign
+        nisan_signs: dict[int, list[str]] = {}  # astro year → signs that rejected the prior month
+        pentecost_decisive = set()  # astro years where the fruit sign decided a vote
+
+        def fmt_sign(name, margin, fires):
+            mark = "✗" if fires else "✓"
+            if margin is None:
+                return f"{self.SIGN_LABELS[name]} n/a"
+            if name == "fruit":
+                return f"{mark} {self.SIGN_LABELS[name]} {margin:+d}d"
+            return f"{mark} {self.SIGN_LABELS[name]} {margin:+.1f}d"
+
+        prev_nisan = None
+        for astro_yr, eq_t in sorted(equinoxes.items()):
             eq_jd = eq_t.tt
-            candidates = []
-            for idx, ms in enumerate(month_starts):
-                if ms["evening_jd"] > eq_jd + self.NISAN_WINDOW_DAYS:
-                    break
-                # Use the actual computed full moon rather than a fixed offset.
-                # The crescent is sighted 1–3 days after conjunction; full moon is
-                # ~14.77 days after conjunction, so ~12–14 days after the crescent
-                # evening.  The old "+14.75" approximation overstated this by 1–3
-                # days and could misplace the intercalation boundary.
-                ev_jd = ms["evening_jd"]
-                fm_mask = (full_moon_jds >= ev_jd) & (full_moon_jds < ev_jd + 17)
-                fm_hits = np.where(fm_mask)[0]
-                if len(fm_hits) == 0:
-                    # No full moon in window — fall back with a warning.
-                    print(f"  WARNING: no full moon found for month at {fmt_date(ts.tt_jd(ev_jd))}; skipping.")
-                    continue
-                fm_jd = full_moon_jds[fm_hits[0]]
-                # Accept this month as Nisan if its full moon falls on or after
-                # the adjusted equinox threshold (equinox minus the buffer).
-                if fm_jd >= eq_jd - self.equinox_buffer_days:
-                    candidates.append((idx, fm_jd))
-            if candidates:
-                idx0, fm_jd0 = candidates[0]
-                # Flag as uncertain if the full moon is near the effective threshold.
-                threshold = eq_jd - self.equinox_buffer_days
-                boundary = abs(fm_jd0 - threshold) < self.INTERCALATION_BOUNDARY_DAYS
-                flag = (
-                    f"  ⚠ intercalation uncertain"
-                    f" (full moon within {self.INTERCALATION_BOUNDARY_DAYS:.0f}d"
-                    f" of threshold)"
-                ) if boundary else ""
-                if self.sukkot_rule:
-                    # Sukkot rule (b. Sanh. 13a): the autumn equinox must fall
-                    # no later than 14 Tishri; otherwise intercalate.
-                    margin = self.sukkot_margin_days(idx0, month_starts, astro_yr)
-                    if margin is None:
-                        print(
-                            f"  WARNING: Sukkot rule not evaluated for {era(astro_yr)} "
-                            f"(Tishri or autumn equinox outside scan range)"
-                        )
-                    else:
-                        sukkot_boundary = (
-                            abs(margin) < self.INTERCALATION_BOUNDARY_DAYS
-                        )
-                        if margin <= 0 and len(candidates) > 1:
-                            sukkot_delayed.add(astro_yr)
-                            idx0, fm_jd0 = candidates[1]
-                            boundary = False
-                            flag = (
-                                f"  [Sukkot rule: equinox {-margin:.1f}d after "
-                                f"15 Tishri began → intercalated]"
-                            )
-                        elif margin <= 0:
-                            print(
-                                f"  WARNING: Sukkot rule calls for intercalating "
-                                f"{era(astro_yr)} but no later Nisan candidate"
-                            )
-                        if sukkot_boundary:
-                            boundary = True
-                            flag += (
-                                f"  ⚠ intercalation uncertain (autumn equinox within "
-                                f"{self.INTERCALATION_BOUNDARY_DAYS:.0f}d of 15 Tishri)"
-                            )
-                nisan_starts[astro_yr] = idx0
-                if boundary:
-                    nisan_intercalation_uncertain.add(astro_yr)
-                print(
-                    f"  1 Nisan {astro_yr} ({era(astro_yr)}): "
-                    f"{fmt_date(ts.tt_jd(month_starts[idx0]['evening_jd']))}  "
-                    f"(full moon {fmt_date(ts.tt_jd(fm_jd0))}"
-                    f"  equinox {fmt_date(eq_t)}"
-                    f"  buf {self.equinox_buffer_days:+.1f}d){flag}"
+            if prev_nisan is not None:
+                # The ordinary (non-intercalated) candidate is 12 months after the
+                # previous 1 Nisan; rejecting it means inserting Adar II.
+                idx0 = prev_nisan + 12
+            else:
+                # First year: no previous Nisan, so start from the first month
+                # whose Passover (14 Nisan) ends less than a synodic month before
+                # the (buffered) equinox.  Whether rejecting it amounts to an
+                # intercalation is unknown, so no signs or flags are recorded.
+                earliest = eq_jd - self.equinox_buffer_days - self.SYNODIC_MONTH_DAYS
+                idx0 = next(
+                    (i for i, ms in enumerate(month_starts) if ms["evening_jd"] + 14 >= earliest),
+                    None,
                 )
+            if idx0 is None or idx0 >= len(month_starts):
+                continue
+            record = prev_nisan is not None
+            chosen = None
+            uncertain = False
+            rejected_by: list[str] = []
+            lines = []
+            for idx in range(idx0, len(month_starts)):
+                if month_starts[idx]["evening_jd"] > eq_jd + self.NISAN_WINDOW_DAYS:
+                    break
+                signs = self.intercalation_signs(idx, month_starts, astro_yr, eq_jd)
+                if signs["equinox"][0] is None:
+                    print(
+                        f"  WARNING: equinox/Sukkot sign not evaluated for {era(astro_yr)} "
+                        f"(Tishri or autumn equinox outside scan range)"
+                    )
+                fired = [n for n in self.SIGNS if signs[n][1]]
+                # A sign decides the vote when the other two disagree.
+                for n in self.SIGNS:
+                    others = [signs[o][1] for o in self.SIGNS if o != n]
+                    if others[0] == others[1]:
+                        continue
+                    margin = signs[n][0]
+                    if not record:
+                        continue
+                    if n == "fruit":
+                        pentecost_decisive.add(astro_yr)
+                    elif margin is not None and abs(margin) < self.INTERCALATION_BOUNDARY_DAYS:
+                        uncertain = True
+                verdict = "intercalate" if len(fired) >= 2 else "accept"
+                lines.append(
+                    f"    candidate {fmt_date(ts.tt_jd(month_starts[idx]['evening_jd']))}:  "
+                    + "  ".join(fmt_sign(n, *signs[n]) for n in self.SIGNS)
+                    + f"  → {verdict}"
+                )
+                if len(fired) < 2:
+                    chosen = idx
+                    break
+                rejected_by = fired
+            if chosen is None:
+                print(f"  WARNING: no acceptable 1 Nisan found for {era(astro_yr)}")
+                for line in lines:
+                    print(line)
+                continue
+            nisan_starts[astro_yr] = chosen
+            prev_nisan = chosen
+            if rejected_by and record:
+                nisan_signs[astro_yr] = rejected_by
+            if uncertain:
+                nisan_intercalation_uncertain.add(astro_yr)
+            flag = ""
+            if uncertain:
+                flag += (
+                    f"  ⚠ intercalation uncertain (deciding equinox sign within "
+                    f"{self.INTERCALATION_BOUNDARY_DAYS:.0f}d of threshold)"
+                )
+            if astro_yr in pentecost_decisive:
+                flag += "  ⚠ Pentecost decisive: agricultural uncertainty"
+            print(
+                f"  1 Nisan {astro_yr} ({era(astro_yr)}): "
+                f"{fmt_date(ts.tt_jd(month_starts[chosen]['evening_jd']))}  "
+                f"(equinox {fmt_date(eq_t)}  buf {self.equinox_buffer_days:+.1f}d){flag}"
+            )
+            for line in lines:
+                print(line)
         print()
 
         # ── 4b. Sabbatical-year transfer (Tosefta Sanhedrin 2:9) ──────────────
@@ -843,7 +948,8 @@ class HebrewCalendarEngine:
             for y in sorted(sabbatical_shifted):
                 # The equinox-boundary flag no longer describes the moved Nisan.
                 nisan_intercalation_uncertain.discard(y)
-                sukkot_delayed.discard(y)
+                nisan_signs.pop(y, None)
+                pentecost_decisive.discard(y)
                 print(
                     f"  1 Nisan {y} ({era(y)}) now: "
                     f"{fmt_date(ts.tt_jd(month_starts[nisan_starts[y]]['evening_jd']))}"
@@ -919,9 +1025,14 @@ class HebrewCalendarEngine:
                         name_map[mi]["name"] == "Nisan"
                         and name_map[mi]["nisan_yr"] in sabbatical_shifted
                     ),
-                    sukkot_intercalation=(
+                    intercalation_signs=(
+                        list(nisan_signs.get(name_map[mi]["nisan_yr"], []))
+                        if name_map[mi]["name"] == "Nisan"
+                        else []
+                    ),
+                    pentecost_decisive=(
                         name_map[mi]["name"] == "Nisan"
-                        and name_map[mi]["nisan_yr"] in sukkot_delayed
+                        and name_map[mi]["nisan_yr"] in pentecost_decisive
                     ),
                 )
             )
@@ -955,7 +1066,7 @@ class HebrewCalendarEngine:
             end_year=self.end_year,
             sabbatical_transfer=self.sabbatical_transfer,
             sabbatical_cycle=self.sabbatical_cycle,
-            sukkot_rule=self.sukkot_rule,
+            pentecost_earliest=self.pentecost_earliest,
         )
 
 
@@ -978,7 +1089,7 @@ class HebrewCalendarResult:
     end_year: int
     sabbatical_transfer: bool = False
     sabbatical_cycle: str = "zuckermann"
-    sukkot_rule: bool = False
+    pentecost_earliest: tuple[int, int] = (5, 15)
 
     SEP = "=" * 117
 
@@ -1004,7 +1115,7 @@ class HebrewCalendarResult:
             "end_year": self.end_year,
             "sabbatical_transfer": self.sabbatical_transfer,
             "sabbatical_cycle": self.sabbatical_cycle,
-            "sukkot_rule": self.sukkot_rule,
+            "pentecost_earliest": list(self.pentecost_earliest),
             "calendar": [asdict(e) for e in self.calendar],
         }
         Path(path).write_text(
@@ -1019,8 +1130,13 @@ class HebrewCalendarResult:
         Load a HebrewCalendarResult from a JSON file previously written by save().
         """
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        # Ignore fields from older file versions (e.g. sukkot_intercalation).
+        names = {f.name for f in fields(CalendarEntry)}
         return cls(
-            calendar=[CalendarEntry(**e) for e in data["calendar"]],
+            calendar=[
+                CalendarEntry(**{k: v for k, v in e.items() if k in names})
+                for e in data["calendar"]
+            ],
             loc_name=data["location"],
             loc_lat=data["lat"],
             loc_lon=data["lon"],
@@ -1028,7 +1144,7 @@ class HebrewCalendarResult:
             end_year=data["end_year"],
             sabbatical_transfer=data.get("sabbatical_transfer", False),
             sabbatical_cycle=data.get("sabbatical_cycle", "zuckermann"),
-            sukkot_rule=data.get("sukkot_rule", False),
+            pentecost_earliest=tuple(data.get("pentecost_earliest", (5, 15))),
         )
 
     def hebrew_date_for_jd(self, event_jd: float):
@@ -1093,9 +1209,9 @@ class HebrewCalendarResult:
                     f"  {'Month':<14} {'Evening of first crescent':>26}  "
                     f"{'Full moon (d  LST)':>18}  "
                     f"{'Cat':>3}  {'q':>6}  {'ARCL':>6}  {'ARCV':>6}  "
-                    f"{'W′':>5}  {'Age(h)':>7}  {'Lag′':>5}"
+                    f"{'W′':>5}"
                 )
-                print("  " + "─" * 104)
+                print("  " + "─" * 88)
 
             eb = "±1d" if row.uncertain else "   "
             special = ""
@@ -1105,8 +1221,12 @@ class HebrewCalendarResult:
                 special = " ← religious new year"
                 if row.sabbatical_transfer:
                     special += " [moved: Sabbatical transfer]"
-                if row.sukkot_intercalation:
-                    special += " [delayed: Sukkot rule]"
+                if row.intercalation_signs:
+                    special += f" [intercalated: {'+'.join(row.intercalation_signs)}]"
+                if row.intercalation_uncertain:
+                    special += " ⚠ uncertain"
+                if row.pentecost_decisive:
+                    special += " ⚠ Pentecost decisive"
             elif row.hname == "Adar II":
                 special = " ← intercalary month (leap year)"
 
@@ -1123,8 +1243,6 @@ class HebrewCalendarResult:
                 f"{row.arcl:>6.2f}°  "
                 f"{row.arcv:>6.2f}°  "
                 f"{row.W:>5.2f}  "
-                f"{row.moon_age_h:>7.1f}h  "
-                f"{row.lag_min:>5.0f}′  "
                 f"{eb}{special}"
             )
 
@@ -1144,13 +1262,25 @@ class HebrewCalendarResult:
             f"{SABBATICAL_EPOCHS[self.sabbatical_cycle]} CE ± 7n).\n"
             if self.sabbatical_transfer else ""
         )
-        sukkot_note = (
-            "\nSukkot rule (b. Sanhedrin 13a, Ravina on Aherim): ON.  The year is also\n"
-            "  intercalated when the autumn equinox would fall on or after 15 Tishri,\n"
-            "  so that all of Sukkot, including its first festival day, falls in the\n"
-            "  new season (the equinox must fall no later than 14 Tishri).\n"
-            if self.sukkot_rule else ""
-        )
+        pm, pd = self.pentecost_earliest
+        am_first = self.start_year + 3760
+        am_last = self.end_year + 3761
+        decisive = [
+            row for row in self.calendar
+            if row.pentecost_decisive and am_first <= row.am_yr <= am_last
+        ]
+        if decisive:
+            years = ", ".join(f"Nisan {row.greg_str.split(' ', 2)[2]}" for row in decisive)
+            agri_note = (
+                "\nAgricultural uncertainty: the fruit/Pentecost sign decided the vote for\n"
+                f"  {years}.\n"
+                f"  The fixed {pd} {MONTHS_GR[pm - 1]} threshold only approximates the state of the\n"
+                "  orchards, which depended on each year's weather, so these intercalation\n"
+                "  decisions could have gone either way; every later month carries a\n"
+                "  ±1-month placement uncertainty.\n"
+            )
+        else:
+            agri_note = ""
         print(f"""
 Visibility criterion: Yallop (1997) NAO Technical Note 69.
   Evaluated at the moment the sun reaches –5° altitude (best crescent window).
@@ -1159,11 +1289,20 @@ Visibility criterion: Yallop (1997) NAO Technical Note 69.
   W    = crescent width in arcminutes = SD × (1 – cos ARCL).
   q    = ARCV – (11.8371 – 6.3226√W + 0.7319W³ – 0.1018W⁴).
 
-Intercalation rule used: 1 Nisan is the first month whose full moon
-  (approximated as evening_jd + 14.75 days) falls on or after the spring
-  equinox. If 13 months intervene between consecutive Nisan starts, an
+Intercalation rule used: Tosefta Sanhedrin 2:2 — "On account of two [signs]
+  they intercalate, but on account of one they do not."  For a candidate
+  1 Nisan each sign calls for intercalation when its festival would be early:
+    grain/Passover   14 Nisan falls before the spring equinox (the equinox
+                     comes on or after the sunset ending 14 Nisan).
+    fruit/Pentecost  Shavuot (50th day from 16 Nisan) falls before {pd} {MONTHS_GR[pm - 1]}
+                     (proleptic Gregorian).
+    equinox/Sukkot   the autumn equinox comes on or after the sunset that
+                     begins 15 Tishri (b. Sanhedrin 13a, Ravina on Aherim:
+                     all of Sukkot must be in the new season).
+  If two or three signs fire, Adar II is inserted and the next month is
+  tried.  If 13 months intervene between consecutive Nisan starts, an
   Adar II is inserted before Nisan.
-{sukkot_note}{sab_note}
+{agri_note}{sab_note}
 Error bars:
   ±1 day   — Yallop category C (borderline crescent).  In practice the
               Sanhedrin would have received witness testimony; a ±1 day
