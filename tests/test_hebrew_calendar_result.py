@@ -124,6 +124,9 @@ class TestHebrewCalendarResultSaveLoad:
             "lon",
             "start_year",
             "end_year",
+            "sabbatical_transfer",
+            "sabbatical_cycle",
+            "sukkot_rule",
             "calendar",
         }
 

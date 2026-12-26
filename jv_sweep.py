@@ -44,17 +44,20 @@ from bethlehem import hip_star, REGULUS
 # ── City database ─────────────────────────────────────────────────────────────
 # (lat °N, lon °E, display name)
 CITIES = {
-    "jerusalem": (31.7683, 35.2137, "Jerusalem"),
-    "babylon": (32.5427, 44.4215, "Babylon"),
     "alexandria": (31.2001, 29.9187, "Alexandria"),
     "antioch": (36.2021, 36.1601, "Antioch"),
     "athens": (37.9838, 23.7275, "Athens"),
-    "rome": (41.9028, 12.4964, "Rome"),
+    "avignon": (43.9493, 4.8055, "Avignon"),
+    "babylon": (32.5427, 44.4215, "Babylon"),
+    "beijing": (39.9042, 116.4074, "Beijing"),
     "carthage": (36.8527, 10.3233, "Carthage"),
-    "nineveh": (36.3590, 43.1527, "Nineveh"),
+    "jerusalem": (31.7683, 35.2137, "Jerusalem"),
     "memphis": (29.8511, 31.2521, "Memphis (Egypt)"),
-    "ur": (30.9625, 46.1035, "Ur"),
+    "nineveh": (36.3590, 43.1527, "Nineveh"),
     "persepolis": (29.9350, 52.8905, "Persepolis"),
+    "rome": (41.9028, 12.4964, "Rome"),
+    "sydney": (-33.8688, 151.2093, "Sydney"),
+    "ur": (30.9625, 46.1035, "Ur"),
 }
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -91,8 +94,9 @@ parser.add_argument(
     "--threshold",
     type=float,
     metavar="ARCMIN",
-    default=2.0,
-    help="Separation threshold in arcminutes (default: 2.0)",
+    # Calibrated from Gersonides' observation of 28 September 1339
+    default=4.254,
+    help="Separation threshold in arcminutes (default: 4.254)",
 )
 parser.add_argument(
     "--regulus",

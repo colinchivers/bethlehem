@@ -4,6 +4,7 @@ from bethlehem import (
     HebrewCalendarEngine,
     HebrewCalendarResult,
     LOCATIONS,
+    SABBATICAL_EPOCHS,
     fmt_date,
 )
 
@@ -27,6 +28,9 @@ Examples:
   python hebrew_calendar.py --location babylon
   python hebrew_calendar.py --location avaris --start -5 --end 0
   python hebrew_calendar.py --equinox-buffer 2            # full moon may precede equinox by 2 days
+  python hebrew_calendar.py --sabbatical-transfer         # no Adar II in Sabbatical/post-Sabbatical years
+  python hebrew_calendar.py --sabbatical-transfer --sabbatical-cycle wacholder
+  python hebrew_calendar.py --no-sukkot-rule              # spring-equinox rule only
 """,
     )
     p.add_argument(
@@ -57,6 +61,35 @@ Examples:
         help=(
             "allow the Nisan full moon to precede the spring equinox by this many days "
             "(accounts for imprecise ancient equinox reckoning; default: 0)"
+        ),
+    )
+    p.add_argument(
+        "--sabbatical-transfer",
+        action="store_true",
+        help=(
+            "move an intercalation from a Sabbatical or post-Sabbatical year to the "
+            "year preceding the Sabbatical (or, if that year is already intercalary, "
+            "to two years after the Sabbatical) (Tosefta Sanhedrin 2:9)"
+        ),
+    )
+    p.add_argument(
+        "--sabbatical-cycle",
+        choices=SABBATICAL_EPOCHS.keys(),
+        default="zuckermann",
+        help=(
+            "Sabbatical cycle used by --sabbatical-transfer: zuckermann "
+            "(Sabbatical years begin Tishri 68 CE ± 7n, e.g. 3/2 BC) or wacholder "
+            "(one year later, Tishri 69 CE ± 7n, e.g. 2/1 BC); default: zuckermann"
+        ),
+    )
+    p.add_argument(
+        "--no-sukkot-rule",
+        dest="sukkot_rule",
+        action="store_false",
+        help=(
+            "do not also intercalate when the autumn equinox would fall on or after "
+            "15 Tishri (b. Sanhedrin 13a, Ravina on Aherim: all of Sukkot must be in "
+            "the new season); the rule is on by default"
         ),
     )
     p.add_argument(
@@ -112,6 +145,9 @@ def main():
     engine = HebrewCalendarEngine(
         args.location, args.start, args.end,
         equinox_buffer_days=args.equinox_buffer,
+        sabbatical_transfer=args.sabbatical_transfer,
+        sabbatical_cycle=args.sabbatical_cycle,
+        sukkot_rule=args.sukkot_rule,
     )
     result = engine.build_calendar()
     result.print_calendar()
